@@ -1,0 +1,9 @@
+[asterisk]
+Description = Asterisk Realtime MariaDB
+Driver = MariaDB Unicode
+Server = ${DB_HOST}
+Port = ${DB_PORT}
+Database = ${MARIADB_DATABASE}
+User = ${MARIADB_USER}
+Password = ${MARIADB_PASSWORD}
+OPTION = 3

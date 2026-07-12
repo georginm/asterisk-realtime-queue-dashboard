@@ -1,0 +1,14 @@
+[general]
+enabled=yes
+port=5038
+bindaddr=127.0.0.1
+webenabled=no
+displayconnects=yes
+timestampevents=yes
+
+[${AMI_USERNAME}]
+secret=${AMI_SECRET}
+deny=0.0.0.0/0.0.0.0
+permit=127.0.0.1/255.255.255.255
+read=system,call,log,verbose,command,agent,user,config,dtmf,reporting,cdr,dialplan,originate,message
+write=system,call,agent,user,config,command,reporting,originate,message
