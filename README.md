@@ -4,7 +4,7 @@ A Dockerized VoIP support-queue platform built with Asterisk Realtime, PJSIP, Ma
 
 The current milestone provides a working local telephony environment with two SIP extensions, direct calls, dynamic queue login and a validated queued-call flow.
 
-The next milestone is a hybrid serverless application layer using Node.js, TypeScript, AWS Lambda, API Gateway and a persistent AMI bridge.
+The next milestone is a local Python client for the Asterisk Manager Interface (AMI). FastAPI will expose live queue operations. A separate Node.js and TypeScript service will later manage persistent Realtime configuration.
 
 ## Current status
 
@@ -24,58 +24,20 @@ The next milestone is a hybrid serverless application layer using Node.js, TypeS
 - Docker Compose orchestration
 - AMI restricted to host loopback
 
-### Planned application layer
-
-- Provisioning microservice with AWS Lambda
-- Queue-command microservice with AWS Lambda
-- Persistent Node.js and TypeScript AMI bridge
-- SQS and EventBridge integration
-- API Gateway HTTP and WebSocket APIs
-- React agent dashboard
-- AWS deployment
-- CI/CD with GitHub Actions
-
-## Architecture
+## Planned application layer
 
 ```mermaid
-flowchart LR
-    Agent["Zoiper Agent<br/>1001"]
-    Caller["Zoiper Caller<br/>2001"]
-
-    subgraph Telephony["Telephony Infrastructure"]
-        Asterisk["Asterisk 22<br/>PJSIP + Queue + AMI"]
-        MariaDB[("MariaDB<br/>Asterisk Realtime")]
-    end
-
-    subgraph AWS["Planned AWS Application Layer"]
-        HTTP["API Gateway HTTP API"]
-        WS["API Gateway WebSocket API"]
-        Provisioning["Provisioning Lambda"]
-        QueueCommands["Queue Command Lambda"]
-        AMIBridge["Persistent AMI Bridge<br/>Node.js + TypeScript"]
-        Events["EventBridge / SQS"]
-        Processor["Event Processor Lambda"]
-        Dashboard["React Dashboard"]
-    end
-
-    Agent <-->|"SIP / RTP"| Asterisk
-    Caller <-->|"SIP / RTP"| Asterisk
-    Asterisk <-->|"ODBC"| MariaDB
-
-    Dashboard --> HTTP
-    Dashboard <--> WS
-    HTTP --> Provisioning
-    HTTP --> QueueCommands
-    Provisioning --> MariaDB
-    QueueCommands --> Events
-    Events --> AMIBridge
-    AMIBridge <-->|"AMI"| Asterisk
-    AMIBridge --> Events
-    Events --> Processor
-    Processor --> WS
+flowchart TD
+    Web["Future React dashboard"] --> Gateway["Future API Gateway"]
+    Gateway --> Python["Python / FastAPI"]
+    Gateway --> Node["Node.js / TypeScript"]
+    Node -->|SQL| DB[("MariaDB Realtime")]
+    Python <-->|AMI| PBX["Asterisk 22"]
+    PBX -->|ODBC| DB
+    Phones["Softphones 1001 and 2001"] <-->|SIP and RTP| PBX
 ```
 
-AWS Lambda will handle stateless commands and event processing. A persistent service will maintain the long-running AMI connection to Asterisk.
+Only the softphones, Asterisk and database are part of the current call flow. The first Python client will run on the Linux host and connect to `127.0.0.1:5038`. The dashboard and AWS services can follow independently.
 
 For the complete architecture and technical decisions, see [docs/architecture.md](docs/architecture.md).
 
@@ -102,9 +64,8 @@ Planned additions:
 
 ```text
 apps/
-├── ami-bridge/
-├── provisioning/
-├── queue-commands/
+├── telephony-service/
+├── provisioning-service/
 └── web/
 
 .github/
@@ -279,10 +240,11 @@ Do not expose AMI or MariaDB directly to the internet.
 - [x] Direct extension calls
 - [x] Dynamic queue login and logout
 - [x] Queued-call flow
-- [ ] Provisioning Lambda microservice
-- [ ] Queue-command Lambda microservice
-- [ ] Persistent Node.js AMI bridge
-- [ ] SQS command integration
+- [ ] Build a Python AMI client and query the support queue
+- [ ] Test dynamic membership and pause commands
+- [ ] Expose queue operations through FastAPI
+- [ ] Add persistent event monitoring and reconnect handling
+- [ ] Implement Node.js and TypeScript provisioning routes
 - [ ] EventBridge telephony events
 - [ ] Event-processing Lambda
 - [ ] API Gateway HTTP API

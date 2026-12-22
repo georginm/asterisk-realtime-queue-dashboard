@@ -22,17 +22,7 @@ The current infrastructure provides:
 - Docker Compose orchestration
 - Official Asterisk database migrations through Alembic
 
-The planned application layer uses a hybrid serverless, event-driven architecture:
-
-- A React agent dashboard
-- Amazon API Gateway HTTP APIs
-- AWS Lambda microservices for provisioning, queue commands and event processing
-- Amazon SQS for reliable queue-command delivery
-- A persistent Node.js and TypeScript AMI bridge running beside Asterisk
-- Amazon EventBridge for normalized telephony events
-- API Gateway WebSocket APIs for live dashboard updates
-- DynamoDB for queue snapshots, WebSocket connections and event-derived state
-- AWS deployment and CI/CD with GitHub Actions
+The first application milestone is a Python AMI client running on the Linux host. FastAPI will expose queue operations. Node.js and TypeScript will later handle provisioning. The React dashboard and AWS deployment are future work.
 
 ---
 
@@ -48,12 +38,7 @@ The project demonstrates an end-to-end VoIP queue workflow:
 6. Asterisk places the caller in the `support` queue.
 7. Asterisk rings the available agent.
 8. The agent answers the queued call.
-9. The future React dashboard sends provisioning and queue commands through API Gateway.
-10. Lambda microservices validate requests and perform stateless application work.
-11. Queue commands are delivered through SQS to a persistent AMI bridge.
-12. The AMI bridge executes actions and continuously receives Asterisk events.
-13. Normalized events are published to EventBridge.
-14. Event-processing Lambdas update queue state and send WebSocket updates to the dashboard.
+The planned service will let the agent join, pause, resume and leave through HTTP. The dial codes remain available for comparison during local testing.
 
 This project is intended as a technical demonstration. It is not yet a production-ready contact-center platform.
 
@@ -64,52 +49,14 @@ This project is intended as a technical demonstration. It is not yet a productio
 The current Dockerized telephony foundation and the planned AWS application layer are shown below.
 
 ```mermaid
-flowchart LR
-    Agent["Zoiper Agent<br/>Extension 1001"]
-    Caller["Zoiper Caller<br/>Extension 2001"]
-    Web["React Dashboard<br/>(planned)"]
-
-    subgraph Telephony["Telephony Host / AWS EC2"]
-        Asterisk["Asterisk 22<br/>PJSIP + app_queue + AMI"]
-        Database[("MariaDB<br/>Asterisk Realtime")]
-        Migration["Migration Container<br/>Alembic + seed.sql"]
-        Bridge["Node.js AMI Bridge<br/>(planned, persistent)"]
-    end
-
-    subgraph AWS["AWS Serverless Application Layer (planned)"]
-        HttpApi["API Gateway<br/>HTTP API"]
-        WsApi["API Gateway<br/>WebSocket API"]
-        Provisioning["Provisioning Lambda"]
-        QueueCommands["Queue Command Lambda"]
-        CommandQueue[("SQS Command Queue")]
-        EventBus["EventBridge"]
-        EventProcessor["Event Processor Lambda"]
-        WsHandlers["WebSocket Connection Lambdas"]
-        State[("DynamoDB<br/>Queue State + Connections")]
-    end
-
-    Agent <-->|"SIP 5060 / RTP 10000-10100"| Asterisk
-    Caller <-->|"SIP 5060 / RTP 10000-10100"| Asterisk
-
-    Asterisk <-->|"ODBC"| Database
-    Migration -->|"Create schema and seed data"| Database
-    Bridge <-->|"AMI 5038"| Asterisk
-
-    Web -->|"REST commands"| HttpApi
-    Web <-->|"Live updates"| WsApi
-
-    HttpApi --> Provisioning
-    HttpApi --> QueueCommands
-    Provisioning -->|"Realtime configuration"| Database
-    QueueCommands --> CommandQueue
-    CommandQueue --> Bridge
-
-    Bridge -->|"Normalized AMI events"| EventBus
-    EventBus --> EventProcessor
-    EventProcessor --> State
-    EventProcessor --> WsApi
-    WsApi --> WsHandlers
-    WsHandlers --> State
+flowchart TD
+    Web["Future React dashboard"] --> Gateway["Future API Gateway"]
+    Gateway --> Python["Python / FastAPI"]
+    Gateway --> Node["Node.js / TypeScript"]
+    Node -->|SQL| DB[("MariaDB Realtime")]
+    Python <-->|AMI| PBX["Asterisk 22"]
+    PBX -->|ODBC| DB
+    Phones["Softphones 1001 and 2001"] <-->|SIP and RTP| PBX
 ```
 
 The architecture deliberately separates:
@@ -157,34 +104,13 @@ The planned monorepo structure will add independently deployable application com
 
 ```text
 apps/
+├── telephony-service/
+├── provisioning-service/
 └── web/
-
-services/
-└── ami-bridge/
-
-functions/
-├── provisioning/
-├── queue-command/
-├── event-processor/
-└── websocket/
-    ├── connect/
-    └── disconnect/
-
-packages/
-├── contracts/
-├── domain/
-└── observability/
-
-infra/
-├── asterisk/
-├── database/
-└── aws/
 
 .github/
 └── workflows/
 ```
-
-The Lambda functions and AMI bridge are separate deployable units, while shared contracts and domain types remain in the same repository.
 
 ---
 
@@ -498,7 +424,7 @@ The database defines configuration, while Asterisk maintains live state such as:
 - Dynamic queue memberships
 - Queue statistics
 
-The persistent AMI bridge will retrieve live state and events, while Lambda services process commands and normalized domain events.
+Python will query Asterisk for live membership. Provisioning will leave dynamic logins out of the `queue_members` table. The initial workflow uses dynamic members only.
 
 ---
 
@@ -804,7 +730,7 @@ exten => *46,1,NoOp(Queue logout for ${CALLERID(num)})
 
 These dial codes are intended only for infrastructure validation.
 
-The planned queue-command flow will replace them with commands executed by the AMI bridge:
+The planned queue-command flow will replace them with commands executed by the Python telephony service:
 
 - `QueueAdd`
 - `QueueRemove`
@@ -1008,256 +934,47 @@ AMI_SECRET
 
 The Docker entrypoint renders the final `manager.conf` with `envsubst`.
 
-### 19.3 Persistent AMI bridge
+### 19.3 First local milestone
 
-AMI uses a long-lived TCP connection for continuous event delivery.
+Run the Python client on the same Linux host as Asterisk. Use the existing loopback listener and environment variables. Start with Login, Ping, QueueStatus for `support` and Logoff. Match messages by ActionID and collect the response events through QueueStatusComplete. Report timeouts separately from an empty queue.
 
-The planned `ami-bridge` is therefore a persistent Node.js and TypeScript service rather than a Lambda function. It runs beside Asterisk and connects through:
+Verify the results against `docker compose exec asterisk asterisk -rx "queue show support"`. Join from extension 1001 with `*45`, repeat the query, then leave with `*46` and confirm the member disappears.
 
-```text
-127.0.0.1:5038
-```
+### 19.4 Planned queue operations
 
-Its responsibilities are:
+| FastAPI route | AMI action |
+|---|---|
+| GET /queues | QueueStatus |
+| GET /queues/{queue}/agents | QueueStatus filtered by queue |
+| POST /queues/{queue}/agents | QueueAdd |
+| DELETE /queues/{queue}/agents/{id} | QueueRemove |
+| PATCH /queues/{queue}/agents/{id}/pause | QueuePause with the requested boolean state |
 
-- Maintain and automatically reconnect the AMI session
-- Consume validated queue commands from SQS
-- Execute AMI actions
-- Receive call, agent and queue events
-- Normalize Asterisk-specific messages into application events
-- Publish normalized events to EventBridge
-- Emit health and observability information
+Test with PJSIP/1001 in the support queue. Verify each change with a fresh status query. If a write times out, check membership and pause state before retrying. Keep credentials out of logs. Use simulated responses for parser tests and run a local call from 2001 to 700 for integration testing.
 
-### 19.4 Planned AMI actions
+### 19.5 Future event monitoring
 
-The bridge will execute actions such as:
-
-- `QueueStatus`
-- `QueueAdd`
-- `QueueRemove`
-- `QueuePause`
-
-Lambda functions do not need direct public access to AMI. Queue commands are delivered asynchronously to the bridge through SQS.
-
-### 19.5 Planned AMI events
-
-The bridge will process events such as:
-
-- `QueueCallerJoin`
-- `QueueCallerLeave`
-- `QueueMemberAdded`
-- `QueueMemberRemoved`
-- `QueueMemberPause`
-- `QueueMemberStatus`
-- `AgentCalled`
-- `AgentConnect`
-- `AgentComplete`
-- `AgentRingNoAnswer`
-
-### 19.6 Command and event paths
-
-```mermaid
-flowchart LR
-    React["React Dashboard"]
-    HttpApi["API Gateway HTTP API"]
-    CommandLambda["Queue Command Lambda"]
-    SQS[("SQS Command Queue")]
-    Bridge["Persistent AMI Bridge"]
-    Asterisk["Asterisk AMI"]
-    EventBus["EventBridge"]
-    Processor["Event Processor Lambda"]
-    State[("DynamoDB")]
-    WsApi["API Gateway WebSocket API"]
-
-    React --> HttpApi
-    HttpApi --> CommandLambda
-    CommandLambda --> SQS
-    SQS --> Bridge
-    Bridge --> Asterisk
-
-    Asterisk --> Bridge
-    Bridge --> EventBus
-    EventBus --> Processor
-    Processor --> State
-    Processor --> WsApi
-    WsApi --> React
-```
-
-The application should normalize AMI data rather than exposing raw AMI messages directly to the frontend.
+A persistent session will consume agent and caller events, including QueueMemberPause, QueueCallerJoin and AgentConnect. After reconnecting, rebuild the queue view with QueueStatus. Publish normalized events for the dashboard.
 
 ---
 
-## 20. Planned hybrid serverless microservices
+## 20. Planned application services
 
-The application layer is designed as a set of small, independently deployable services organized around business capabilities.
+| Component | Location | Responsibility |
+|---|---|---|
+| Python and FastAPI | `apps/telephony-service` | AMI actions, queue status and future event monitoring |
+| Node.js and TypeScript | `apps/provisioning-service` | Validate and persist extension and queue configuration |
+| React | `apps/web` | Present live state and submit authorized requests |
 
-It uses Lambda for stateless, request-driven and event-driven workloads, while the persistent AMI bridge handles continuous Asterisk connectivity.
+### 20.1 Provisioning routes
 
-### 20.1 Provisioning Lambda
+Use `/provisioning/extensions` and `/provisioning/queues` for configuration CRUD. Keep live queries under `/queues` in Python. For example, changing the distribution strategy updates the queue definition through Node.js. Pausing an agent goes through Python.
 
-Location:
+Create the corresponding `ps_aors`, `ps_auths` and `ps_endpoints` records in one transaction. Roll back all three if any write fails. Store queue definitions in `queues`. Verify when Asterisk picks up each change before promising immediate activation.
 
-```text
-functions/provisioning
-```
+### 20.2 Optional cloud integration
 
-Responsibilities:
-
-- Create and list SIP extensions
-- Update allowed extension configuration
-- Create and list queues
-- Validate provisioning requests
-- Generate or accept SIP credentials
-- Write Asterisk Realtime records
-- Return normalized application responses
-
-The service owns persistent configuration in:
-
-```text
-ps_aors
-ps_auths
-ps_endpoints
-queues
-```
-
-Creating an extension requires coordinated inserts into:
-
-```text
-ps_aors
-ps_auths
-ps_endpoints
-```
-
-These inserts must execute inside one database transaction. If any operation fails, the transaction must roll back.
-
-### 20.2 Queue Command Lambda
-
-Location:
-
-```text
-functions/queue-command
-```
-
-Responsibilities:
-
-- Validate agent login requests
-- Validate agent logout requests
-- Validate pause and resume requests
-- Authorize the requested queue operation
-- Publish a command message to SQS
-- Return a command identifier and accepted status
-
-This Lambda does not maintain an AMI connection.
-
-Example command:
-
-```json
-{
-  "commandId": "01J...",
-  "type": "QUEUE_MEMBER_LOGIN",
-  "queue": "support",
-  "extension": "1001",
-  "requestedAt": "2026-07-12T12:00:00Z"
-}
-```
-
-### 20.3 AMI bridge service
-
-Location:
-
-```text
-services/ami-bridge
-```
-
-Recommended technology:
-
-- Node.js
-- TypeScript
-- AMI client
-- SQS consumer
-- EventBridge publisher
-- Runtime validation
-- Structured logging
-- Health checks
-- Automatic reconnect handling
-
-The bridge is independently deployable but runs continuously beside Asterisk.
-
-### 20.4 Event Processor Lambda
-
-Location:
-
-```text
-functions/event-processor
-```
-
-Responsibilities:
-
-- Consume normalized telephony events from EventBridge
-- Update current queue and agent snapshots
-- Persist selected call and queue history
-- Produce frontend-safe event payloads
-- Broadcast updates through API Gateway WebSocket APIs
-- Handle duplicate events idempotently
-
-### 20.5 WebSocket connection handlers
-
-Location:
-
-```text
-functions/websocket
-```
-
-Responsibilities:
-
-- Store WebSocket connection IDs
-- Remove disconnected clients
-- Associate connections with authorized users or queues
-- Support targeted dashboard updates
-
-DynamoDB is planned for connection metadata and event-derived queue snapshots.
-
-### 20.6 Proposed HTTP routes
-
-```text
-GET    /health
-
-GET    /extensions
-POST   /extensions
-GET    /extensions/{extension}
-
-GET    /queues
-GET    /queues/{queue}/status
-
-POST   /queues/{queue}/members/login
-DELETE /queues/{queue}/members/{extension}
-
-POST   /queues/{queue}/members/{extension}/pause
-POST   /queues/{queue}/members/{extension}/resume
-```
-
-Route ownership:
-
-| Route group | Service |
-|---|---|
-| `/extensions` | Provisioning Lambda |
-| Queue configuration reads | Provisioning Lambda |
-| Queue member commands | Queue Command Lambda |
-| Live updates | API Gateway WebSocket API |
-
-### 20.7 Data ownership
-
-| Data | Owner |
-|---|---|
-| PJSIP endpoint configuration | Provisioning Lambda / MariaDB |
-| Queue configuration | Provisioning Lambda / MariaDB |
-| Live AMI session | AMI bridge |
-| Queue commands | Queue Command Lambda / SQS |
-| Normalized telephony events | AMI bridge / EventBridge |
-| Queue snapshots | Event Processor Lambda / DynamoDB |
-| WebSocket connections | WebSocket Lambdas / DynamoDB |
-
-This separation prevents Lambda functions from trying to own long-running telephony connections.
+API Gateway can route provisioning requests to Lambda and live operations to FastAPI over a private integration. EventBridge can forward normalized events to a Lambda consumer that maintains DynamoDB snapshots and pushes WebSocket updates. SQS remains an option if commands later need buffering. Local testing requires no AWS resources.
 
 ---
 
@@ -1353,13 +1070,13 @@ AWS EC2
 ├── Asterisk container
 ├── MariaDB container for the first deployment
 ├── Migration container
-└── Persistent AMI bridge
+└── Persistent Python telephony service
 
 AWS managed services
 ├── API Gateway HTTP API
 ├── API Gateway WebSocket API
 ├── Lambda microservices
-├── SQS command queue
+├── Optional SQS command queue
 ├── EventBridge event bus
 ├── DynamoDB
 ├── S3
@@ -1373,10 +1090,10 @@ A later production evolution should move persistent database storage to RDS or a
 ### 22.3 Network boundaries
 
 - SIP and RTP reach Asterisk on EC2.
-- AMI remains bound to loopback and is accessed only by the local bridge.
+- AMI remains bound to loopback and is accessed only by the local Python service.
 - MariaDB remains private.
-- Lambda database access must use private VPC networking when MariaDB or RDS is private.
-- SQS and EventBridge decouple Lambda execution from the AMI connection.
+- Provisioning Lambda requires a private database endpoint reachable from its VPC. The local loopback mapping alone cannot serve Lambda.
+- EventBridge can deliver normalized events to Lambda consumers.
 - Public frontend traffic is served through HTTPS.
 - WebSocket clients connect only through API Gateway.
 - SSH access must be restricted to trusted addresses.
@@ -1420,7 +1137,7 @@ Only `.env.example` should be public.
 
 ### 24.1 Monorepo
 
-The project uses a monorepo because the Lambda functions, AMI bridge, frontend, shared contracts, Asterisk configuration, database initialization and deployment pipeline are parts of one product.
+The project uses a monorepo because the Lambda functions, Python telephony service, frontend, shared contracts, Asterisk configuration, database initialization and deployment pipeline are parts of one product.
 
 Benefits include:
 
@@ -1483,30 +1200,17 @@ AMI is used for:
 
 ARI is not currently required because the project does not need low-level media, bridge or playback control.
 
-### 24.6 Hybrid serverless architecture
+### 24.6 Deployment model
 
-Lambda is used for short-lived application operations and asynchronous event processing.
+Python can keep an AMI session open beside Asterisk. Stateless provisioning and event processing can run in Lambda if the project moves to AWS.
 
-The persistent AMI bridge is used for the continuous Asterisk connection.
+### 24.7 Direct commands first
 
-This avoids forcing a long-running telephony session into a stateless request-execution model.
-
-### 24.7 SQS for queue commands
-
-Queue commands pass through SQS before reaching the AMI bridge.
-
-Benefits:
-
-- Command buffering
-- Retry support
-- Decoupling between API requests and Asterisk availability
-- Controlled AMI execution
-- Dead-letter queue support
-- Easier command auditing
+FastAPI will send validated commands directly to Asterisk. Add asynchronous delivery only if clients can track pending commands and the service can reconcile duplicates.
 
 ### 24.8 EventBridge for telephony events
 
-The AMI bridge publishes normalized domain events to EventBridge.
+The Python telephony service publishes normalized domain events to EventBridge.
 
 Benefits:
 
@@ -1529,7 +1233,7 @@ MariaDB remains the source of truth for Asterisk Realtime configuration.
 
 ### 24.10 Initial EC2 co-location
 
-The first AWS deployment keeps Asterisk, MariaDB and the AMI bridge on one EC2 host.
+The first AWS deployment keeps Asterisk, MariaDB and the Python telephony service on one EC2 host.
 
 This is a deliberate MVP trade-off:
 
@@ -1545,7 +1249,7 @@ This is a deliberate MVP trade-off:
 The current version has the following limitations:
 
 - No Lambda microservices yet
-- No persistent Node.js AMI bridge yet
+- No Python telephony service yet
 - No API Gateway HTTP API yet
 - No API Gateway WebSocket API yet
 - No SQS command flow yet
@@ -1710,12 +1414,12 @@ The following behavior has been manually validated:
 - [x] Direct extension calls
 - [x] Dynamic queue login and logout
 - [x] Queued call flow
-- [ ] Define shared API and event contracts
-- [ ] Implement Provisioning Lambda
-- [ ] Implement Queue Command Lambda
-- [ ] Add SQS queue-command flow
-- [ ] Implement persistent Node.js AMI bridge
-- [ ] Execute queue actions through the AMI bridge
+- [ ] Build a Python AMI client and query the support queue
+- [ ] Test dynamic membership and pause commands
+- [ ] Expose queue operations through FastAPI
+- [ ] Add persistent event monitoring and reconnect handling
+- [ ] Implement Node.js and TypeScript provisioning routes
+
 - [ ] Normalize AMI events
 - [ ] Publish telephony events to EventBridge
 - [ ] Implement Event Processor Lambda
@@ -1727,7 +1431,7 @@ The following behavior has been manually validated:
 - [ ] Add application authentication and authorization
 - [ ] Add automated tests
 - [ ] Add AWS infrastructure as code
-- [ ] Deploy Asterisk and AMI bridge to AWS EC2
+- [ ] Deploy Asterisk and Python telephony service to AWS EC2
 - [ ] Deploy React to S3 and CloudFront
 - [ ] Add GitHub Actions CI
 - [ ] Add GitHub Actions deployment workflows
