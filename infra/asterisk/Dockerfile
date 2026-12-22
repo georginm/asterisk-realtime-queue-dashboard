@@ -33,7 +33,7 @@ RUN apt-get update \
 
 WORKDIR /usr/src
 
-RUN wget -q "https://downloads.asterisk.org/pub/telephony/asterisk/asterisk-${ASTERISK_VERSION}.tar.gz" \
+RUN wget -nv "https://downloads.asterisk.org/pub/telephony/asterisk/releases/asterisk-${ASTERISK_VERSION}.tar.gz" \
     && tar -xzf "asterisk-${ASTERISK_VERSION}.tar.gz" \
     && rm "asterisk-${ASTERISK_VERSION}.tar.gz" \
     && mv "asterisk-${ASTERISK_VERSION}" asterisk
